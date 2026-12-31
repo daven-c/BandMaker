@@ -69,7 +69,7 @@ def simulate_trading(pattern_matchers: List[PatternMatcher], data: pd.DataFrame,
     current_day_price = round(current_day.Close, 2)
     formatted_date = format_date(current_day.name)
     shares_sold = shares  # Allows change in purchasing strategy
-    profit = shares_sold * next_day_price
+    profit = shares_sold * current_day_price
     shares -= shares_sold
     current_cash += profit
     trades_made += 1

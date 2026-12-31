@@ -1,0 +1,24 @@
+import numpy as np
+import pandas as pd
+
+YEAR = 252
+
+
+def stats(equity: pd.Series, result=None) -> dict:
+    r = equity.pct_change().dropna()
+    years = len(r) / YEAR
+    vol = r.std()
+    return {
+        'cagr': (equity.iloc[-1] / equity.iloc[0]) ** (1 / years) - 1,
+        'volatility': vol * YEAR ** .5,
+        'sharpe': r.mean() / vol * YEAR ** .5 if vol > 0 else 0.0,  # risk-free rate taken as 0
+        'max_drawdown': (equity / equity.cummax() - 1).min(),
+        'exposure': result.exposure.iloc[1:].mean() if result else np.nan,
+        'turnover': result.turnover / years if result else np.nan,  # times the portfolio is traded per year
+    }
+
+
+def active_t(equity: pd.Series, benchmark: pd.Series) -> float:
+    """t-statistic of the daily return difference against a benchmark."""
+    d = (equity.pct_change() - benchmark.pct_change()).dropna()
+    return d.mean() / d.std() * len(d) ** .5 if d.std() > 0 else 0.0
