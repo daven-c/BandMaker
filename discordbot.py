@@ -5,6 +5,7 @@ from discord.ext import commands
 import sqlite3
 import asyncio
 from typing import Optional, List, Tuple, Dict
+import pandas as pd
 import yfinance as yf
 from patterns.patterns import *
 
@@ -14,6 +15,7 @@ TOKEN = open('secrets', 'r').readline().strip()
 LOGS = True
 LOGS_CHANNEL_ID = 1194393666740048015
 PRIV_METHODS = ['test']
+INTERVALS = {'1m': 1, '2m': 2, '5m': 5, '15m': 15, '30m': 30, '60m': 60}  # interval -> minutes
 
 # BOT Intialization
 intents = discord.Intents.default()
@@ -46,6 +48,9 @@ async def on_ready():
         interval text
         )
     ''')
+    # Databases made by older versions have no interval column
+    if 'interval' not in [col[1] for col in cur.execute('PRAGMA table_info(stocks)')]:
+        cur.execute('ALTER TABLE stocks ADD COLUMN interval text')
     con.commit()  # use commit to save changes
     await tree.sync()
     await alert_user()
@@ -71,10 +76,8 @@ async def add_stock(interaction: discord.Interaction, stock: str, interval: str)
         await interaction.response.send_message("Error: The stock name you entered is not valid: " + stock)
         return
     
-    interval_set = {"1m","2m","5m","15m","30m","60m"}
-    interval_set.add(interval.lower()) 
-    print(interval)
-    if len(interval_set) != 6:#check if the interval is in the set above
+    interval = interval.lower()
+    if interval not in INTERVALS:
         await interaction.response.send_message("Error: The interval you entered is not valid\nValid intervals: 1m,2m,5m,15m,30m,60m")
         return 
     
@@ -86,7 +89,7 @@ async def add_stock(interaction: discord.Interaction, stock: str, interval: str)
         ''', [str(stock), str(interval)]) #use second parameter to input python variables, must be in tuple form
         con.commit()
         await interaction.response.send_message("I am now tracking " + stock + " with " + interval + " interval")
-    except Exception as e:
+    except sqlite3.IntegrityError:
         await interaction.response.send_message("Error: You are already tracking " + stock)
   
 @tree.command(name="show-stocks", description="Show the stocks currently on the watchlist")
@@ -95,7 +98,7 @@ async def show_list(interaction: discord.Interaction):
         title=f'{interaction.user.name}', colour=discord.Colour.red())
 
     stockList = []
-    for row in cur.execute("SELECT * FROM stocks"):
+    for row in cur.execute("SELECT stockID, interval FROM stocks"):
         stockList.append(str(row[0]) + " " + str(row[1]))
     embed.add_field(name='Watch List(Ticker, Interval)', inline=False,
                     value='\n'.join(stockList))
@@ -113,11 +116,16 @@ async def remove_stock(interaction: discord.Interaction, stock: str):
     except Exception as e:
         await interaction.response.send_message("Error" + stock + " is not on the watch list")
 
-# TODO: change to get most recent candles
+def closed_candles(data: pd.DataFrame, interval: str, now: pd.Timestamp = None) -> pd.DataFrame:
+    """Drops the candle that is still forming"""
+    now = now or pd.Timestamp.now(tz='UTC')
+    return data[data.index + pd.Timedelta(minutes=INTERVALS[interval]) <= now]
+
 async def alert_user():
     #1m,2m,5m,15m,30m,60m
     channel = client.get_channel(1194389374532603914)
     pattern_matchers = [MomentumCandle(), EngulfingCandle(), DojiCandle(), ShootingStar(), Tweezer(), Marubozu()]
+    last_alert = {}  # (ticker, pattern) -> candle already alerted, so each is sent once
     time = 0
     while True:             
         time += 1
@@ -127,35 +135,26 @@ async def alert_user():
         await channel.send("Checking all stocks..... time elapsed: " + str(time))#testing
 
         tickers = []
-        for row in cur.execute('SELECT * FROM stocks'): # Collect all tickers and time intervals that need to be checked
-            interval = row[1]
-            if interval == '1m':
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
-            elif interval == '2m' and time % 2 == 0:
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
-            elif interval == '5m' and time % 5 == 0:
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
-            elif interval == '15m' and time % 15 == 0:
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
-            elif interval == '30m' and time % 30 == 0:
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
-            elif interval =='60' and time == 0:
+        for row in cur.execute('SELECT stockID, interval FROM stocks'): # Collect all tickers and time intervals that need to be checked
+            if row[1] in INTERVALS and time % INTERVALS[row[1]] == 0:
                 tickers.append((row[0], row[1]))
                 print(row[0] + " " + row[1])
 
         for i in range(len(tickers)):
             info = yf.Ticker(tickers[i][0])
             data = info.history(period='1d', interval=tickers[i][1]) #Valid periods: 1d,5d,1mo,3mo,6mo,1y,2y,5y,10y,ytd,max
+            if len(data) == 0:
+                continue
+            data = closed_candles(data, tickers[i][1])
             for j in range(len(pattern_matchers)):
                 patterns = pattern_matchers[j].process(data.tail(pattern_matchers[j].CANDLES_REQUIRED))
                 if len(patterns) == 0:
                     continue
                 detection = patterns[-1]
+                key = (tickers[i][0], pattern_matchers[j].type)
+                if detection[0].name != data.index[-1] or last_alert.get(key) == detection[0].name:
+                    continue
+                last_alert[key] = detection[0].name
                 embed = discord.Embed(title=f'Pattern Detected',
                                         colour=discord.Colour.red())
                 embed.add_field(name=tickers[i][0], inline=False, value=pattern_matchers[j].NAME)
