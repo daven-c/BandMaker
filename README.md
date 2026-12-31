@@ -43,11 +43,12 @@ year more than the real equal-weight fund, RSP. Delisted-inclusive prices need a
 ### Results so far
 
 S&P 500 members, 2011-2023, 0.05% cost per trade, cash earning the Treasury bill rate. "Same risk" is a mix of hold and
-cash with the strategy's volatility: what you would get by simply investing less.
+cash with the strategy's volatility: what you would get by simply investing less. For strategies more
+volatile than hold it means borrowing to invest more.
 
 | Strategy | Return per year | Sharpe | Worst drop | Same risk: return | Same risk: worst drop | Alpha t |
 |---|---|---|---|---|---|---|
-| hold (equal weight) | + | same | exposure | | | |
+| hold (equal weight) | 12.8% | 0.69 | -39.9% | | | |
 | low_volatility | 12.1% | 0.80 | -36.6% | 10.3% | -32.1% | 1.46 |
 | trend | 7.4% | 0.70 | -13.2% | 7.2% | -21.9% | 0.89 |
 | defensive | 7.6% | 0.69 | -22.2% | 7.6% | -23.1% | 0.90 |
