@@ -7,6 +7,17 @@
 3. Use .\venv\Scripts\activate
 4. Use pip install -r requirements.txt
 
+## Discord bot
+
+Put the bot's token in a file called `secrets`, then run `python discordbot.py`. Needs Python 3.10 or newer.
+
+- `/track-stock AAPL` adds a stock, `/show-stocks` lists them, `/remove-stock AAPL` removes one.
+- **Trend alert:** sent when a tracked stock moves above or below its 200-day average, judged on the first close of each
+  week. This is the `trend` rule from the backtests: it limited losses but did not beat the market.
+- **VIX notice:** sent when VIX closes above 45 for the first time in about six months.
+
+Checks run at 5pm New York time and when the bot starts, so anything missed while it was off is caught up.
+
 
 ## Backtesting
 

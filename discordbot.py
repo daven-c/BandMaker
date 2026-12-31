@@ -1,30 +1,26 @@
-import discord
-from datetime import datetime
-from discord import app_commands
-from discord.ext import commands
-import sqlite3
 import asyncio
-from typing import Optional, List, Tuple, Dict
-import pandas as pd
-import yfinance as yf
-from patterns.patterns import *
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+import alerts
 
 # BOT Settings
-TOKEN = open('secrets', 'r').readline().strip()
 LOGS = True
 LOGS_CHANNEL_ID = 1194393666740048015
+ALERTS_CHANNEL_ID = 1194389374532603914
+CHECK_TIME = time(17, 0, tzinfo=ZoneInfo('America/New_York'))  # after the market closes
 PRIV_METHODS = ['test']
-INTERVALS = {'1m': 1, '2m': 2, '5m': 5, '15m': 15, '30m': 30, '60m': 60}  # interval -> minutes
 
 # BOT Intialization
 intents = discord.Intents.default()
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
+store = alerts.Store('bandmaker.db')
 
-# Database connection
-con = sqlite3.connect("bandmaker.db")
-cur = con.cursor()
 
 async def sendLogs(content: str, command_name: str = None):
     if LOGS:
@@ -42,19 +38,11 @@ async def sendLogs(content: str, command_name: str = None):
 @client.event
 async def on_ready():
     print('We have logged in as {0.user}'.format(client))
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS stocks(
-        stockID text UNIQUE,
-        interval text
-        )
-    ''')
-    # Databases made by older versions have no interval column
-    if 'interval' not in [col[1] for col in cur.execute('PRAGMA table_info(stocks)')]:
-        cur.execute('ALTER TABLE stocks ADD COLUMN interval text')
-    con.commit()  # use commit to save changes
     await tree.sync()
-    await alert_user()
-    await client.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name=f'for help'))
+    await client.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name='for help'))
+    if not daily_check.is_running():  # on_ready can run again after a reconnect
+        daily_check.start()
+        await send_alerts()  # catch up on anything missed while offline
 
 
 @tree.command(name='help', description='help list')
@@ -68,99 +56,68 @@ async def help(interaction: discord.Interaction):
     embed.add_field(name='Bot', inline=False, value=commands_str)
     await interaction.response.send_message(embed=embed)
 
-@tree.command(name="track-stock", description="Adds stock to the watchlist\nstock: name of ticker\ninterval: How often candlesticks should be analyzed")
-async def add_stock(interaction: discord.Interaction, stock: str, interval: str):
-    stock_data = yf.Ticker(str(stock))
-    info = stock_data.info#get info to see if the ticker is valid
-    if len(info) == 1: #tell user that the stock name is not valid
-        await interaction.response.send_message("Error: The stock name you entered is not valid: " + stock)
+
+@tree.command(name="track-stock", description="Alerts you when a stock crosses its 200-day average")
+async def add_stock(interaction: discord.Interaction, stock: str):
+    stock = stock.strip().upper()
+    await interaction.response.defer()  # Yahoo can take longer than Discord's 3 second limit
+    try:
+        close = await asyncio.to_thread(alerts.closes, stock)
+    except Exception as e:
+        print(f'{stock}: {e!r}')
+        await interaction.followup.send(f"Error: Could not get prices for {stock}, try again later")
         return
-    
-    interval = interval.lower()
-    if interval not in INTERVALS:
-        await interaction.response.send_message("Error: The interval you entered is not valid\nValid intervals: 1m,2m,5m,15m,30m,60m")
-        return 
-    
-    try:#check if we are already tracking the stock 
-        stock = stock.upper()#make all stock names uppercase only
-        cur.execute('''
-            INSERT INTO stocks (stockID, interval)
-                VALUES (?,?)
-        ''', [str(stock), str(interval)]) #use second parameter to input python variables, must be in tuple form
-        con.commit()
-        await interaction.response.send_message("I am now tracking " + stock + " with " + interval + " interval")
-    except sqlite3.IntegrityError:
-        await interaction.response.send_message("Error: You are already tracking " + stock)
-  
-@tree.command(name="show-stocks", description="Show the stocks currently on the watchlist")
+    if close.empty:
+        await interaction.followup.send("Error: The stock name you entered is not valid: " + stock)
+        return
+    if not store.add(stock):
+        await interaction.followup.send("Error: You are already tracking " + stock)
+        return
+    alerts.check_trend(store, stock, close)  # records the current side
+    trend = alerts.weekly_trend(close)
+    status = f'It is {alerts.describe(trend)}.' if trend else 'It needs 200 days of prices before alerts can start.'
+    await interaction.followup.send(f"I am now tracking {stock}. {status}")
+
+
+@tree.command(name="show-stocks", description="Show the stocks on the watchlist and their trend")
 async def show_list(interaction: discord.Interaction):
-    embed = discord.Embed(
-        title=f'{interaction.user.name}', colour=discord.Colour.red())
-
-    stockList = []
-    for row in cur.execute("SELECT stockID, interval FROM stocks"):
-        stockList.append(str(row[0]) + " " + str(row[1]))
-    embed.add_field(name='Watch List(Ticker, Interval)', inline=False,
-                    value='\n'.join(stockList))
-
+    sides = {t: store.get(f'trend:{t}') for t in store.tickers()}
+    lines = [f'{t}: {side} its 200-day average' if side else f'{t}: not checked yet' for t, side in sides.items()]
+    # Discord allows 4096 characters in a description
+    embed = discord.Embed(title='Watch List', colour=discord.Colour.red(),
+                          description='\n'.join(lines)[:4096] or 'Empty. Add a stock with /track-stock')
     await interaction.response.send_message(embed=embed)
 
 
 @tree.command(name="remove-stock", description="Removes the given stock from the watchlist")
 async def remove_stock(interaction: discord.Interaction, stock: str):
-    try:
-        stock = stock.upper()
-        cur.execute('''DELETE FROM stocks WHERE stockID = (?)''', (stock,))
-        con.commit()
+    stock = stock.strip().upper()
+    if store.remove(stock):
         await interaction.response.send_message(stock + " has been removed from the watch list")
-    except Exception as e:
-        await interaction.response.send_message("Error" + stock + " is not on the watch list")
+    else:
+        await interaction.response.send_message("Error: " + stock + " is not on the watch list")
 
-def closed_candles(data: pd.DataFrame, interval: str, now: pd.Timestamp = None) -> pd.DataFrame:
-    """Drops the candle that is still forming"""
-    now = now or pd.Timestamp.now(tz='UTC')
-    return data[data.index + pd.Timedelta(minutes=INTERVALS[interval]) <= now]
 
-async def alert_user():
-    #1m,2m,5m,15m,30m,60m
-    channel = client.get_channel(1194389374532603914)
-    pattern_matchers = [MomentumCandle(), EngulfingCandle(), DojiCandle(), ShootingStar(), Tweezer(), Marubozu()]
-    last_alert = {}  # (ticker, pattern) -> candle already alerted, so each is sent once
-    time = 0
-    while True:             
-        time += 1
-        if time == 60: # Reset the clock every hour for the interval checking
-            time = 0
+async def send_alerts():
+    """Checks VIX and every tracked stock, and sends whatever is new. Safe to run at any time."""
+    channel = client.get_channel(ALERTS_CHANNEL_ID)
+    checks = [('^VIX', alerts.check_vix)]
+    checks += [(t, lambda s, c, t=t: alerts.check_trend(s, t, c)) for t in store.tickers()]
+    for ticker, check in checks:
+        try:
+            alert = check(store, await asyncio.to_thread(alerts.closes, ticker))
+            if alert:
+                colour = discord.Colour.green() if alert.good else discord.Colour.red()
+                await channel.send(embed=discord.Embed(title=alert.title, description=alert.text, colour=colour))
+                store.set(alert.name, alert.value)  # only once sent, so a failed one is tried again
+        except Exception as e:  # one bad ticker must not stop the others
+            print(f'{ticker}: {e!r}')
 
-        await channel.send("Checking all stocks..... time elapsed: " + str(time))#testing
 
-        tickers = []
-        for row in cur.execute('SELECT stockID, interval FROM stocks'): # Collect all tickers and time intervals that need to be checked
-            if row[1] in INTERVALS and time % INTERVALS[row[1]] == 0:
-                tickers.append((row[0], row[1]))
-                print(row[0] + " " + row[1])
+@tasks.loop(time=CHECK_TIME)
+async def daily_check():
+    await send_alerts()
 
-        for i in range(len(tickers)):
-            info = yf.Ticker(tickers[i][0])
-            data = info.history(period='1d', interval=tickers[i][1]) #Valid periods: 1d,5d,1mo,3mo,6mo,1y,2y,5y,10y,ytd,max
-            if len(data) == 0:
-                continue
-            data = closed_candles(data, tickers[i][1])
-            for j in range(len(pattern_matchers)):
-                patterns = pattern_matchers[j].process(data.tail(pattern_matchers[j].CANDLES_REQUIRED))
-                if len(patterns) == 0:
-                    continue
-                detection = patterns[-1]
-                key = (tickers[i][0], pattern_matchers[j].type)
-                if detection[0].name != data.index[-1] or last_alert.get(key) == detection[0].name:
-                    continue
-                last_alert[key] = detection[0].name
-                embed = discord.Embed(title=f'Pattern Detected',
-                                        colour=discord.Colour.red())
-                embed.add_field(name=tickers[i][0], inline=False, value=pattern_matchers[j].NAME)
-                embed.add_field(name='Direction: ', value='BULLISH' if detection[-1] == 1 else 'BEARISH')
-                await channel.send(embed=embed)
-        
-        await asyncio.sleep(60)#check/refresh every one minute
 
-client.run(TOKEN)
+if __name__ == '__main__':
+    client.run(open('secrets', 'r').readline().strip())
