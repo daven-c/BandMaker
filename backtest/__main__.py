@@ -110,9 +110,9 @@ def main():
         new = not LOG.exists()
         with LOG.open('a') as f:
             if new:
-                f.write('date,strategy,tickers,cost_bps,cagr,sharpe,active_t\n')
+                f.write('date,strategy,start,tickers,cost_bps,cagr,sharpe,active_t\n')
             r = table.loc[a.strategy]
-            f.write(f'{date.today()},{a.strategy},{len(data)},{a.cost_bps:g},{r.cagr:.4f},{r.sharpe:.3f},{res.t:.2f}\n')
+            f.write(f'{date.today()},{a.strategy},{start},{len(data)},{a.cost_bps:g},{r.cagr:.4f},{r.sharpe:.3f},{res.t:.2f}\n')
 
     ends = panel(data, 'Close').index
     print(f"\n{'HOLDOUT' if a.holdout else 'DEVELOPMENT'} {max(ends[0], pd.Timestamp(start)).date()} to {ends[-1].date()}, "

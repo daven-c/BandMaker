@@ -58,9 +58,26 @@ volatile than hold it means borrowing to invest more.
 | momentum_trend | 7.4% | 0.48 | -24.2% | 10.8% | -33.6% | 0.25 |
 | reversal_uptrend | 7.9% | 0.45 | -32.0% | 12.8% | -39.9% | -1.08 |
 
-Pass marks were set before each round, and nothing passed, so none of these has been run on the holdout:
+Pass marks were set before each round, and nothing passed:
 
 - **Beating the market** (the first six): better Sharpe than hold, alpha t above 2.6, better than 95% of random picks.
 - **Lower risk** (`defensive`, `defensive_market`): worst drop of 20% or less, and in both halves of the period a better
   Sharpe than hold and a smaller worst drop than the same-risk mix. Both fell short on Sharpe from mid-2017 to 2023
   (0.31 and 0.36, against 0.54 for hold).
+
+### 2026 stress test
+
+2026 was run on request, so only 2024-2025 is still unseen for these strategies. Volatility came in two bursts (VIX up to
+31 in March and 36 in November), but the year's average of 18.7 was ordinary. January 1 to December 29:
+
+| Strategy | Return | Worst drop | Sharpe |
+|---|---|---|---|
+| hold (equal weight) | 15.2% | -7.8% | 0.87 |
+| momentum, momentum_trend | 22.2% | -17.1% | 0.80 |
+| low_volatility, defensive_market | 11.3% | -9.1% | 0.66 |
+| reversal | 9.2% | -13.9% | 0.34 |
+| trend | 8.5% | -4.6% | 0.63 |
+| reversal_uptrend | 3.2% | -14.7% | 0.07 |
+| defensive | 3.1% | -7.3% | -0.04 |
+
+The pairs are identical because the market average never fell below its 200-day average at a monthly check.
