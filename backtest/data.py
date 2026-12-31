@@ -61,6 +61,11 @@ def load_sp500(refresh: bool = False) -> dict[str, pd.DataFrame]:
     return {t: d for t, d in data.items() if d.Member.any()}
 
 
+def cash_rate(refresh: bool = False) -> pd.Series:
+    """Daily interest on cash: the 13-week Treasury bill rate known the day before."""
+    return (_fetch('^IRX', refresh).Close / 100 / 252).shift().dropna()
+
+
 def panel(data: dict[str, pd.DataFrame], field: str) -> pd.DataFrame:
     """One field for every ticker: dates down, tickers across, NaN where a ticker did not trade."""
     return pd.DataFrame({t: d[field] for t, d in data.items()}).sort_index()

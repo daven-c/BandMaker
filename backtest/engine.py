@@ -20,9 +20,15 @@ class Result:
     costs: float         # total trading costs paid
 
 
+def daily(rates: pd.Series, index: pd.DatetimeIndex) -> pd.Series:
+    """Interest rates lined up with trading days, carrying the last one over gaps."""
+    return rates.reindex(rates.index.union(index)).ffill().reindex(index).fillna(0)
+
+
 def run(orders: pd.DataFrame, opens: pd.DataFrame, closes: pd.DataFrame,
-        cost_bps: float = 5, cash: float = 10_000, start=None) -> Result:
-    """Simulates `orders`. With `start`, trading begins there, first taking the positions already called for."""
+        cost_bps: float = 5, cash: float = 10_000, start=None, rates: pd.Series = None) -> Result:
+    """Simulates `orders`. With `start`, trading begins there, first taking the positions already called for.
+    `rates` is the daily interest earned on cash (none if left out)."""
     assert orders.index.equals(opens.index) and orders.columns.equals(opens.columns)
     assert opens.index.equals(closes.index) and opens.columns.equals(closes.columns)
     if start is not None:
@@ -36,6 +42,7 @@ def run(orders: pd.DataFrame, opens: pd.DataFrame, closes: pd.DataFrame,
     if np.nanmin(W, initial=0) < 0 or np.nansum(W, axis=1).max() > 1 + 1e-9:
         raise ValueError('Target weights must be >= 0 and add up to at most 1')
     fee = cost_bps / 1e4
+    interest = np.zeros(len(W)) if rates is None else daily(rates, orders.index).to_numpy()
     T, N = W.shape
     shares, pending = np.zeros(N), np.full(N, np.nan)
     equity, exposure = np.full(T, float(cash)), np.zeros(T)
@@ -44,6 +51,7 @@ def run(orders: pd.DataFrame, opens: pd.DataFrame, closes: pd.DataFrame,
     last = np.array([np.flatnonzero(~np.isnan(c))[-1] if (~np.isnan(c)).any() else T for c in closes.to_numpy(float).T])
 
     for t in range(1, T):
+        cash *= 1 + interest[t]
         wanted = ~np.isnan(W[t - 1])
         pending[wanted] = W[t - 1][wanted]
         # An order for a ticker that does not trade today waits until it does

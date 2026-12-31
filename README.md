@@ -20,12 +20,13 @@ python -m pytest                               # run the tests
 ```
 
 Strategies: `candles` (the original pattern idea), `candles_flipped`, `trend`, `momentum`, `momentum_trend`,
-`reversal`, `reversal_uptrend` and `low_volatility`. To add one, write a function in
+`reversal`, `reversal_uptrend`, `low_volatility`, `defensive` and `defensive_market`. To add one, write a function in
 `backtest/strategies.py` that returns target portfolio weights for each day. Orders are filled at the next day's open.
 
 How to read a result:
 
-- **hold, same exposure** is the number to beat. It is what you'd earn by simply holding with the same amount invested.
+- **hold + cash, same risk** is the number to beat: holding everything, with enough cash to match the strategy's ups and
+  downs. **same exposure** instead matches the amount invested.
 - **alpha** is the yearly return left after allowing for how much the strategy moves with the market. Its t above 2 is
   evidence of skill. If you tried ten ideas, expect one to look good by luck and ask for more.
 - **luck** compares the strategy with random tickers, or with the same trades moved to random dates.
@@ -41,18 +42,24 @@ year more than the real equal-weight fund, RSP. Delisted-inclusive prices need a
 
 ### Results so far
 
-S&P 500 members, 2011-2023, 0.05% cost per trade. The pass mark, set before running these, was a better Sharpe than
-hold, alpha with t above 2.6 (six ideas were tried) and beating 95% of random picks. Nothing passed, so none of these
-has been run on the holdout.
+S&P 500 members, 2011-2023, 0.05% cost per trade, cash earning the Treasury bill rate. "Same risk" is a mix of hold and
+cash with the strategy's volatility: what you would get by simply investing less.
 
-| Strategy | Return per year | Sharpe | Worst drop | Alpha t |
-|---|---|---|---|---|
-| hold (equal weight) | 12.8% | 0.74 | -40% | |
-| low_volatility | 12.1% | 0.87 | -37% | 1.62 |
-| trend | 6.9% | 0.77 | -13% | 1.01 |
-| momentum | 12.0% | 0.68 | -36% | 0.12 |
-| reversal | 12.3% | 0.62 | -49% | -0.82 |
-| momentum_trend | 7.1% | 0.53 | -25% | 0.33 |
-| reversal_uptrend | 7.9% | 0.50 | -32% | -1.03 |
+| Strategy | Return per year | Sharpe | Worst drop | Same risk: return | Same risk: worst drop | Alpha t |
+|---|---|---|---|---|---|---|
+| hold (equal weight) | + | same | exposure | | | |
+| low_volatility | 12.1% | 0.80 | -36.6% | 10.3% | -32.1% | 1.46 |
+| trend | 7.4% | 0.70 | -13.2% | 7.2% | -21.9% | 0.89 |
+| defensive | 7.6% | 0.69 | -22.2% | 7.6% | -23.1% | 0.90 |
+| defensive_market | 7.2% | 0.64 | -15.7% | 7.7% | -23.5% | 1.09 |
+| momentum | 12.0% | 0.63 | -36.1% | 13.3% | -41.4% | 0.09 |
+| reversal | 12.3% | 0.58 | -48.6% | 15.1% | -47.0% | -0.74 |
+| momentum_trend | 7.4% | 0.48 | -24.2% | 10.8% | -33.6% | 0.25 |
+| reversal_uptrend | 7.9% | 0.45 | -32.0% | 12.8% | -39.9% | -1.08 |
 
-`low_volatility` did well in 2011 to mid-2017 (alpha t 2.6) but not from then to 2023 (t 0.4).
+Pass marks were set before each round, and nothing passed, so none of these has been run on the holdout:
+
+- **Beating the market** (the first six): better Sharpe than hold, alpha t above 2.6, better than 95% of random picks.
+- **Lower risk** (`defensive`, `defensive_market`): worst drop of 20% or less, and in both halves of the period a better
+  Sharpe than hold and a smaller worst drop than the same-risk mix. Both fell short on Sharpe from mid-2017 to 2023
+  (0.31 and 0.36, against 0.54 for hold).

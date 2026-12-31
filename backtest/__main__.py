@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from backtest.data import UNIVERSE, load, load_sp500, panel, tradable
-from backtest.engine import run
+from backtest.data import UNIVERSE, cash_rate, load, load_sp500, panel, tradable
+from backtest.engine import daily, run
 from backtest.metrics import active_t, alpha, stats
 from backtest.strategies import STRATEGIES, hold
 
@@ -34,19 +34,33 @@ def random_dates(orders, rng):
     return pd.DataFrame(np.roll(orders.to_numpy(), k, axis=0), orders.index, orders.columns)
 
 
-def evaluate(name, data, start, cost_bps=5, shuffles=200, seed=0) -> SimpleNamespace:
+def evaluate(name, data, start, cost_bps=5, shuffles=200, seed=0, rates=None) -> SimpleNamespace:
     opens, closes = panel(data, 'Open'), panel(data, 'Close')
     orders = STRATEGIES[name](data).reindex(index=opens.index, columns=opens.columns)
-    go = lambda o, bps=cost_bps: run(o, opens, closes, bps, start=start)
+    go = lambda o, bps=cost_bps: run(o, opens, closes, bps, start=start, rates=rates)
     strat, free, bench = go(orders), go(orders, 0), go(hold(data))
 
+    rf = 0 * strat.equity if rates is None else daily(rates, strat.equity.index)
+    summary = lambda equity, result=None: stats(equity, result, rf.reindex(equity.index))
+    market = bench.equity.pct_change().fillna(0)
+    mix = lambda share: (1 + rf + share * (market - rf)).cumprod()  # the rest is in cash
+
     # Holding the benchmark at the strategy's average exposure: what you get for no timing or picking skill
-    matched = (1 + bench.equity.pct_change().fillna(0) * strat.exposure.iloc[1:].mean()).cumprod()
+    matched = mix(strat.exposure.iloc[1:].mean())
+    # and at its volatility: what you get by simply investing less
+    same_risk = mix(strat.equity.pct_change().std() / bench.equity.pct_change().std())
     table = pd.DataFrame({
-        name: stats(strat.equity, strat),
-        f'{name}, no costs': stats(free.equity),
-        'hold, same exposure': stats(matched),
-        'hold': stats(bench.equity, bench)}).T
+        name: summary(strat.equity, strat),
+        f'{name}, no costs': summary(free.equity),
+        'hold + cash, same exposure': summary(matched),
+        'hold + cash, same risk': summary(same_risk),
+        'hold': summary(bench.equity, bench)}).T
+    middle = len(rf) // 2
+    halves = pd.DataFrame({
+        f'{part.index[0].date()} to {part.index[-1].date()}, {label}': {k: s[k] for k in ('cagr', 'sharpe', 'max_drawdown')}
+        for piece in (slice(None, middle + 1), slice(middle, None))
+        for label, curve in ((name, strat.equity), ('same risk', same_risk), ('hold', bench.equity))
+        for part in [curve.iloc[piece]] for s in [summary(part)]}).T
 
     # Strategies that re-pick the whole portfolio are compared with random picks, others with random dates
     first = opens.index.searchsorted(pd.Timestamp(start))
@@ -54,15 +68,15 @@ def evaluate(name, data, start, cost_bps=5, shuffles=200, seed=0) -> SimpleNames
     empty = window.isna()
     picks = bool((empty.all(axis=1) | ~empty.any(axis=1)).all())
     allowed = tradable(data).reindex(columns=opens.columns).iloc[first:].to_numpy()
-    own = stats(run(window, O, C, 0).equity)['sharpe']
+    own = summary(run(window, O, C, 0, rates=rates).equity)['sharpe']
 
     def beats(seed):
         rng = np.random.default_rng(seed)
         fake = random_picks(window, allowed, rng) if picks else random_dates(window, rng)
-        return own > stats(run(fake, O, C, 0).equity)['sharpe']
+        return own > summary(run(fake, O, C, 0, rates=rates).equity)['sharpe']
 
     luck = np.mean([beats([seed, k]) for k in range(shuffles)]) if shuffles else np.nan
-    return SimpleNamespace(table=table, t=active_t(strat.equity, matched), alpha=alpha(strat.equity, bench.equity),
+    return SimpleNamespace(table=table, t=active_t(strat.equity, matched), alpha=alpha(strat.equity, bench.equity, rf), halves=halves,
                            luck=luck, luck_test='random tickers' if picks else 'random dates',
                            equity=strat.equity, hold=bench.equity)
 
@@ -90,7 +104,7 @@ def main():
         data = {t: d[d.index < HOLDOUT_START] for t, d in data.items()}
         data = {t: d for t, d in data.items() if len(d)}
 
-    res = evaluate(a.strategy, data, start, a.cost_bps, a.shuffles)
+    res = evaluate(a.strategy, data, start, a.cost_bps, a.shuffles, rates=cash_rate(a.refresh))
     table, (extra, extra_t, beta) = res.table, res.alpha
     if a.holdout:
         new = not LOG.exists()
@@ -103,13 +117,10 @@ def main():
     ends = panel(data, 'Close').index
     print(f"\n{'HOLDOUT' if a.holdout else 'DEVELOPMENT'} {max(ends[0], pd.Timestamp(start)).date()} to {ends[-1].date()}, "
           f'{len(data)} tickers, {a.cost_bps:g} bps per trade\n')
-    show = table.copy()
-    for c in ('cagr', 'volatility', 'max_drawdown', 'exposure'):
-        show[c] = table[c].map(lambda v: '' if pd.isna(v) else f'{v:.1%}')
-    for c in ('sharpe', 'turnover'):
-        show[c] = table[c].map(lambda v: '' if pd.isna(v) else f'{v:.2f}')
-    print(show.to_string())
-    print(f'\nvs hold at the same exposure: t = {res.t:.2f}')
+    for t in (table, res.halves):
+        print(pd.DataFrame({c: t[c].map(lambda v: '' if pd.isna(v) else f'{v:.2f}' if c in ('sharpe', 'turnover')
+                                        else f'{v:.1%}') for c in t}).to_string(), '\n')
+    print(f'vs hold at the same exposure: t = {res.t:.2f}')
     print(f'alpha after market moves (beta {beta:.2f}): {extra:.1%} a year, t = {extra_t:.2f}'
           ' (above 2 is evidence of skill; ask for more if you tried many ideas)')
     if a.shuffles:

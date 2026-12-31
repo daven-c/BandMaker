@@ -97,10 +97,14 @@ def momentum(data):
 @strategy
 def momentum_trend(data):
     """momentum, but in cash while the average ticker is below its 200-day average."""
+    return cash_in_downtrend(data, momentum(data))
+
+
+def cash_in_downtrend(data, orders: pd.DataFrame) -> pd.DataFrame:
+    """Replaces orders with 'sell everything' while the average ticker is below its 200-day average."""
     ok = tradable(data)
     daily = panel(data, 'Close').ffill().pct_change().where(ok.shift(fill_value=False)).mean(axis=1).fillna(0)
     market = (1 + daily).cumprod()
-    orders = momentum(data)
     return orders.where(orders.isna() | np.asarray(market > market.rolling(200).mean())[:, None], 0.0)
 
 
@@ -121,3 +125,16 @@ def reversal_uptrend(data):
 def low_volatility(data):
     """Monthly, the 20% with the calmest past year."""
     return hold_top(data, -panel(data, 'Close').ffill().pct_change().rolling(252).std())
+
+
+@strategy
+def defensive(data):
+    """low_volatility, but a stock's share stays in cash while it is below its 200-day average."""
+    close, orders = panel(data, 'Close').ffill(), low_volatility(data)
+    return orders.where(orders.isna() | (close > close.rolling(200).mean()), 0.0)
+
+
+@strategy
+def defensive_market(data):
+    """low_volatility, but all in cash while the average ticker is below its 200-day average."""
+    return cash_in_downtrend(data, low_volatility(data))

@@ -132,7 +132,8 @@ def with_members(data, name, first, last):
     return data
 
 
-@pytest.mark.parametrize('name', ['trend', 'momentum', 'momentum_trend', 'reversal', 'reversal_uptrend', 'low_volatility'])
+@pytest.mark.parametrize('name', ['trend', 'momentum', 'momentum_trend', 'reversal', 'reversal_uptrend', 'low_volatility',
+                                  'defensive', 'defensive_market'])
 def test_only_holds_index_members(name):
     data = with_members(fake(n=900, tickers=6), 'T1', 400, 600)
     w = STRATEGIES[name](data).ffill()['T1']
@@ -171,3 +172,19 @@ def test_hammer_and_marubozu():
     assert Marubozu().signals(candle(100, 110, 100, 110)).tolist() == [1]
     assert Marubozu().signals(candle(110, 110, 100, 100)).tolist() == [-1]
     assert Marubozu().signals(candle(102, 110, 100, 108)).tolist() == [0]
+
+
+def test_cash_earns_interest_and_sharpe_ignores_it():
+    x = table([np.nan] * 300)
+    rate = pd.Series(.0001, x.index)
+    r = run(x, x.fillna(10), x.fillna(10), cash=1000, rates=rate)
+    assert r.equity.iloc[-1] == pytest.approx(1000 * 1.0001 ** 299)
+    moves = pd.Series(np.random.default_rng(0).normal(.0005, .01, 300), x.index)
+    plain, lifted = (1 + moves).cumprod(), (1 + moves + rate).cumprod()
+    assert stats(lifted, rates=rate)['sharpe'] == pytest.approx(stats(plain)['sharpe'])
+
+
+def test_same_risk_mix_has_the_strategys_volatility():
+    data = fake(n=900, tickers=6)
+    t = evaluate('trend', data, '2021-01-04', shuffles=0, rates=pd.Series(.0001, data['T0'].index)).table
+    assert t.volatility['hold + cash, same risk'] == pytest.approx(t.volatility['trend'], rel=.02)
