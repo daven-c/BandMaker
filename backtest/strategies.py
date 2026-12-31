@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 import patterns.patterns as candle_patterns
-from backtest.data import panel
+from backtest.data import panel, tradable
 
 STRATEGIES = {}
 
@@ -24,10 +24,25 @@ def on_change(weights: pd.DataFrame) -> pd.DataFrame:
 
 
 def hold(data) -> pd.DataFrame:
-    """The benchmark: equal weights, reset only when a new ticker starts trading."""
-    listed = panel(data, 'Close').ffill().notna()
-    n = listed.sum(axis=1)
-    return listed.astype(float).div(n, axis=0).where(n.ne(n.shift()), np.nan)
+    """The benchmark: equal weights in everything tradable, reset when that list changes."""
+    ok = tradable(data)
+    changed = ok.ne(ok.shift()).any(axis=1)
+    return ok.astype(float).div(ok.sum(axis=1).clip(lower=1), axis=0).where(changed, np.nan)
+
+
+def first_day(index: pd.DatetimeIndex, period: str) -> np.ndarray:
+    """True on the first trading day of each period ('W' or 'M')."""
+    p = index.to_period(period)
+    return np.r_[True, p[1:] != p[:-1]]
+
+
+def hold_top(data, score: pd.DataFrame, period: str = 'M', fraction: float = 0.2) -> pd.DataFrame:
+    """Each period, equal weights in the tradable tickers with the highest scores."""
+    score = score.where(tradable(data))
+    chosen = score.rank(axis=1, ascending=False, method='first').le(
+        (score.notna().sum(axis=1) * fraction).round().clip(lower=1), axis=0)
+    weights = chosen.astype(float).div(chosen.sum(axis=1).clip(lower=1), axis=0)
+    return weights.where(pd.Series(first_day(score.index, period), score.index), np.nan)
 
 
 def _candles(data, direction: int, buy: float = 0.4) -> pd.DataFrame:
@@ -66,8 +81,43 @@ def candles_flipped(data):
 @strategy
 def trend(data, days: int = 200):
     """Hold each ticker while it closes above its 200-day average, checked at each week's first close."""
-    close = panel(data, 'Close').ffill()
-    above = (close > close.rolling(days).mean()).astype(float) / len(data)
-    week = close.index.to_period('W')
-    weekly = above.where(pd.Series(week != np.roll(week, 1), close.index), np.nan)
+    close, ok = panel(data, 'Close').ffill(), tradable(data)
+    above = (ok & (close > close.rolling(days).mean())).astype(float).div(ok.sum(axis=1).clip(lower=1), axis=0)
+    weekly = above.where(pd.Series(first_day(close.index, 'W'), close.index), np.nan)
     return on_change(weekly.ffill().fillna(0))
+
+
+@strategy
+def momentum(data):
+    """Monthly, the 20% with the best past year, ignoring the latest month."""
+    close = panel(data, 'Close').ffill()
+    return hold_top(data, close.shift(21) / close.shift(252) - 1)
+
+
+@strategy
+def momentum_trend(data):
+    """momentum, but in cash while the average ticker is below its 200-day average."""
+    ok = tradable(data)
+    daily = panel(data, 'Close').ffill().pct_change().where(ok.shift(fill_value=False)).mean(axis=1).fillna(0)
+    market = (1 + daily).cumprod()
+    orders = momentum(data)
+    return orders.where(orders.isna() | np.asarray(market > market.rolling(200).mean())[:, None], 0.0)
+
+
+@strategy
+def reversal(data):
+    """Monthly, the 20% that fell most over the past month."""
+    return hold_top(data, -panel(data, 'Close').ffill().pct_change(21))
+
+
+@strategy
+def reversal_uptrend(data):
+    """Weekly, the 20% that fell most over the past week among tickers above their 200-day average."""
+    close = panel(data, 'Close').ffill()
+    return hold_top(data, -close.pct_change(5).where(close > close.rolling(200).mean()), 'W')
+
+
+@strategy
+def low_volatility(data):
+    """Monthly, the 20% with the calmest past year."""
+    return hold_top(data, -panel(data, 'Close').ffill().pct_change().rolling(252).std())

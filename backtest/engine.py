@@ -39,13 +39,15 @@ def run(orders: pd.DataFrame, opens: pd.DataFrame, closes: pd.DataFrame,
     T, N = W.shape
     shares, pending = np.zeros(N), np.full(N, np.nan)
     equity, exposure = np.full(T, float(cash)), np.zeros(T)
-    start_cash, traded, costs = cash, 0.0, 0.0
+    traded, costs = 0.0, 0.0
+    # Tickers that stop trading for good (takeovers) can still be sold, at their last price
+    last = np.array([np.flatnonzero(~np.isnan(c))[-1] if (~np.isnan(c)).any() else T for c in closes.to_numpy(float).T])
 
     for t in range(1, T):
         wanted = ~np.isnan(W[t - 1])
         pending[wanted] = W[t - 1][wanted]
         # An order for a ticker that does not trade today waits until it does
-        go = ~np.isnan(pending) & ~np.isnan(O[t])
+        go = ~np.isnan(pending) & (~np.isnan(O[t]) | ((t > last) & (pending == 0) & (shares > 0)))
         if go.any():
             price = np.where(np.isnan(O[t]), C[t - 1], O[t])
             value = np.where(shares > 0, shares * np.nan_to_num(price), 0)
@@ -57,7 +59,7 @@ def run(orders: pd.DataFrame, opens: pd.DataFrame, closes: pd.DataFrame,
                 buys *= min(1, cash / (buys.sum() * (1 + fee)))
                 cash = max(cash - buys.sum() * (1 + fee), 0)
             trade = sells + buys
-            shares[go] += trade[go] / O[t][go]
+            shares[go] += trade[go] / price[go]
             shares[go & (pending == 0)] = 0
             pending[go] = np.nan
             amount = np.abs(trade).sum()

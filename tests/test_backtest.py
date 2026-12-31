@@ -3,10 +3,10 @@ import pandas as pd
 import pytest
 
 from backtest.__main__ import evaluate
-from backtest.data import panel
+from backtest.data import panel, tradable
 from backtest.engine import run
-from backtest.metrics import stats
-from backtest.strategies import STRATEGIES, hold
+from backtest.metrics import alpha, stats
+from backtest.strategies import STRATEGIES, hold, on_change
 from patterns.patterns import Hammer, Marubozu
 
 
@@ -107,10 +107,52 @@ def test_finds_an_edge_that_exists_and_none_that_does_not(monkeypatch):
 
     monkeypatch.setitem(STRATEGIES, 'cheat', cheat)
     monkeypatch.setitem(STRATEGIES, 'noise', lambda d: cheat(fake(n=1000, seed=9)))
-    _, t, timing = evaluate('cheat', data, '2020-01-02', 0, shuffles=20)
-    assert t > 5 and timing == 1
-    _, t, _ = evaluate('noise', data, '2020-01-02', 0, shuffles=0)
-    assert abs(t) < 3
+    monkeypatch.setitem(STRATEGIES, 'sparse', lambda d: on_change(cheat(d)))
+    for name in ('cheat', 'sparse'):
+        r = evaluate(name, data, '2020-01-02', 0, shuffles=20)
+        assert r.alpha[1] > 5 and r.luck == 1
+    assert (r.luck_test == 'random dates') and evaluate('cheat', data, '2020-01-02', 0, 1).luck_test == 'random tickers'
+    assert abs(evaluate('noise', data, '2020-01-02', 0, shuffles=0).alpha[1]) < 3
+
+
+def test_alpha_recovers_known_values():
+    rng = np.random.default_rng(0)
+    m = rng.normal(.0005, .01, 5000)
+    curve = lambda r: pd.Series(np.cumprod(np.r_[1, 1 + r]))
+    a, t, b = alpha(curve(.0004 + .5 * m + rng.normal(0, .001, 5000)), curve(m))
+    assert a == pytest.approx(.0004 * 252, abs=.01) and b == pytest.approx(.5, abs=.01) and t > 10
+
+
+def with_members(data, name, first, last):
+    """Marks one ticker as an index member only between two row numbers."""
+    for t, d in data.items():
+        d['Member'] = True
+    d = data[name]
+    d['Member'] = (d.index >= d.index[first]) & (d.index < d.index[last])
+    return data
+
+
+@pytest.mark.parametrize('name', ['trend', 'momentum', 'momentum_trend', 'reversal', 'reversal_uptrend', 'low_volatility'])
+def test_only_holds_index_members(name):
+    data = with_members(fake(n=900, tickers=6), 'T1', 400, 600)
+    w = STRATEGIES[name](data).ffill()['T1']
+    outside = np.r_[w.iloc[:400], w.iloc[625:]]  # a monthly strategy sells at its next rebalance
+    assert np.nansum(outside) == 0
+    h = hold(data).ffill()['T1']
+    assert h.iloc[:400].sum() == 0 and h.iloc[400:600].gt(0).all() and h.iloc[600:].sum() == 0
+
+
+def test_delisted_ticker_is_sold_at_its_last_price():
+    r = run(table([1, np.nan, 0, np.nan]), table([10, 10, np.nan, np.nan]), table([10, 12, np.nan, np.nan]),
+            cost_bps=0, cash=1000)
+    assert r.equity.iloc[-1] == 1200 and r.exposure.iloc[-1] == 0
+
+
+def test_delisted_ticker_stops_being_tradable():
+    data = with_members(fake(n=300), 'T1', 0, 299)
+    data['T1'] = data['T1'].iloc[:200].assign(Member=True)
+    ok = tradable(data)['T1']
+    assert ok.iloc[:200].all() and not ok.iloc[210:].any()
 
 
 def test_stats():
